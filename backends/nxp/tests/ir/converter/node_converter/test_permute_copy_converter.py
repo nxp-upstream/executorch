@@ -122,12 +122,16 @@ class TestPermuteCopy:
             pytest.param((3, 2, 1, 0), id="reverse"),
         ]
 
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_single
+    @pytest.mark.neutron_s_multi
     def test__qat(self, mocker, request, use_qat):
         input_shape = (2, 3, 5, 7)
         permutation = (0, 2, 3, 1)  # NCHW -> NHWC
         model = PermuteModule(permutation)
         self.assert_delegated(model, input_shape, mocker, request, use_qat=use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "permutation",
         _all_permutations_for_rank(3),
@@ -144,6 +148,7 @@ class TestPermuteCopy:
         else:
             self.assert_delegated(model, input_shape, mocker, request)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "permutation",
         _all_permutations_for_rank(4),
@@ -160,8 +165,9 @@ class TestPermuteCopy:
         else:
             self.assert_delegated(model, input_shape, mocker, request)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize("permutation", _special_4d_permutations())
-    def test__all_permutations__4d__channels_first_input(
+    def test__special_permutations__4d__channels_first_input(
         self, mocker, request, permutation: tuple[int]
     ):
         # Avoid dimensions of size 1 and multiples of `num_macs` for a thorough test.
@@ -176,8 +182,9 @@ class TestPermuteCopy:
             expected_delegated_ops=expected_delegated_ops,
         )
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize("permutation", _special_4d_permutations())
-    def test__all_permutations__4d__channels_first_output(
+    def test__special_permutations__4d__channels_first_output(
         self, mocker, request, permutation: tuple[int]
     ):
         # Avoid dimensions of size 1 and multiples of `num_macs` for a thorough test.
@@ -192,9 +199,10 @@ class TestPermuteCopy:
             expected_delegated_ops=expected_delegated_ops,
         )
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize("perm1", _special_4d_permutations())
     @pytest.mark.parametrize("perm2", _special_4d_permutations())
-    def test__all_permutations__4d__channels_first_io(
+    def test__special_permutations__4d__channels_first_io(
         self, mocker, request, perm1: tuple[int], perm2: tuple[int]
     ):
         # Avoid dimensions of size 1 and multiples of `num_macs` for a thorough test.
@@ -209,6 +217,7 @@ class TestPermuteCopy:
             expected_delegated_ops=expected_delegated_ops,
         )
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "permutation",
         [

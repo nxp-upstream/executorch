@@ -2,6 +2,7 @@
 #
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
+import logging
 
 import numpy as np
 import torch
@@ -24,11 +25,14 @@ from executorch.backends.nxp.backend.ir.tflite_generator.builtin_options import 
     transpose_options,
 )
 from executorch.backends.nxp.backend.neutron_operator_support import (
+    is_tensor_invariant_permutation,
     transposition_is_supported_on_neutron,
 )
 from torch.fx import Node
 from torch.fx.passes.infra.partitioner import Partition
 from torch.nn import Parameter
+
+logger = logging.getLogger(__name__)
 
 Permutation = list[int]
 PermutationSupportDict = dict[str, dict[str, bool | Permutation]]
@@ -131,6 +135,80 @@ def get_supported_transpositions(
             "perm": everything_merged_permutation,
         },
     }
+
+
+def _transpose_is_supported_with_formats(
+    node: Node, neutron_target_spec: NeutronTargetSpec
+):
+    input_format: DataFormat = node.args[0].meta[NXP_NODE_FORMAT]
+    output_format: DataFormat = node.meta[NXP_NODE_FORMAT]
+    input_shape = node.args[0].meta["val"].shape
+    perm = list(node.args[1])
+
+    to_nhwc_perm = translator.create_channels_first_to_channels_last_permutation(
+        len(input_shape), True
+    )
+    channels_last_input_shape = translator.apply_permutation_to(
+        input_shape, to_nhwc_perm
+    )
+
+    if (
+        input_format.is_channels_first()
+        and is_tensor_invariant_permutation(channels_last_input_shape, perm)
+        or is_tensor_invariant_permutation(input_shape, perm)
+    ):
+        # The `permute_copy` can be represented as a Reshape.
+        return True
+
+    perm_dict = get_supported_transpositions(node, neutron_target_spec)
+    match (input_format.is_channels_first(), output_format.is_channels_first()):
+        case (False, False):
+            # Simplest case. No format changes required.
+            return perm_dict["main"]["supported"]
+
+        case (True, False):
+            # Just the input must be permuted.
+            return (
+                perm_dict["separate_pre"]["supported"]
+                and perm_dict["main"]["supported"]
+            ) or perm_dict["merged_pre"]["supported"]
+
+        case (False, True):
+            # Just the output must be permuted.
+            return (
+                perm_dict["separate_post"]["supported"]
+                and perm_dict["main"]["supported"]
+            ) or perm_dict["merged_post"]["supported"]
+
+        case (True, True):
+            # Both input and output must be permuted.
+            return (
+                # Separate IO transpositions.
+                (
+                    perm_dict["separate_pre"]["supported"]
+                    and perm_dict["main"]["supported"]
+                    and perm_dict["separate_post"]["supported"]
+                )
+                # Separate input, merged output.
+                or (
+                    perm_dict["separate_pre"]["supported"]
+                    and perm_dict["merged_post"]["supported"]
+                )
+                # Merged input, separate output.
+                or (
+                    perm_dict["merged_pre"]["supported"]
+                    and perm_dict["separate_post"]["supported"]
+                )
+                # Merged input and output.
+                or perm_dict["everything_merged"]["supported"]
+            )
+
+        case _:
+            # Should never happen.
+            logger.warning(
+                "NXP backend: `DataFormat.is_channels_first()` didn't return a bool."
+            )
+            return False
 
 
 class PermuteCopyFormatHandler:
@@ -319,25 +397,28 @@ class PermuteCopyFormatHandler:
             node.args[0].meta[NXP_NODE_FORMAT],
             node.meta[NXP_NODE_FORMAT],
         )
-        if input_format.is_channels_first() and (not output_format.is_channels_first()):
-            perm = self._get_perm_and_handle_channels_first_input_and_formatless_output(
-                perm_dict, node, t_op, ops
-            )
-
-        elif not input_format.is_channels_first() and output_format.is_channels_first():
-            perm = self._get_perm_and_handle_formatless_input_and_channels_first_output(
-                perm_dict, node, t_op, ops
-            )
-
-        elif input_format.is_channels_first() and output_format.is_channels_first():
-            perm = self._get_perm_and_handle_channels_first_input_and_output(
-                perm_dict, node, t_op, ops
-            )
-
-        else:
-            perm = self._get_perm_and_handle_formatless_input_and_output(
-                perm_dict, node, t_op, ops
-            )
+        match (input_format.is_channels_first(), output_format.is_channels_first()):
+            case (True, False):
+                perm = self._get_perm_and_handle_channels_first_input_and_formatless_output(
+                    perm_dict, node, t_op, ops
+                )
+            case (False, True):
+                perm = self._get_perm_and_handle_formatless_input_and_channels_first_output(
+                    perm_dict, node, t_op, ops
+                )
+            case (True, True):
+                perm = self._get_perm_and_handle_channels_first_input_and_output(
+                    perm_dict, node, t_op, ops
+                )
+            case (False, False):
+                perm = self._get_perm_and_handle_formatless_input_and_output(
+                    perm_dict, node, t_op, ops
+                )
+            case _:
+                # Should never happen.
+                raise RuntimeError(
+                    "NXP backend: `DataFormat.is_channels_first()` didn't return a bool."
+                )
 
         perm_tensor = self.builder.create_tensor_for_data(
             np.array(perm, "int32"), "perm"
@@ -359,9 +440,6 @@ class PermuteCopyConverter(NodeConverter):
         parameters_mapping: dict[str, Parameter],
         custom_delegation_options: CustomDelegationOptions,
     ) -> bool:
-        if neutron_target_spec.is_subsystem():
-            return False
-
         if node_is_effectively_static_tensor(node.args[0], parameters_mapping):
             return (
                 True  # The operator computes on static data. It will be removed later.
@@ -374,6 +452,15 @@ class PermuteCopyConverter(NodeConverter):
             output_indices=[0],
         ):
             return False
+
+        if neutron_target_spec.is_subsystem():
+            # Neutron-S defines specific restrictions which need to be checked.
+            if not _transpose_is_supported_with_formats(node, neutron_target_spec):
+                return False
+
+        else:
+            # Neutron-C supports all permutations.
+            pass
 
         return True
 

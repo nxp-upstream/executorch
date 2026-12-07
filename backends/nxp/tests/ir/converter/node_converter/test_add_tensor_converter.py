@@ -30,6 +30,7 @@ from executorch.backends.nxp.tests.graph_verifier import DetailedGraphVerifier
 from executorch.backends.nxp.tests.nsys_testing import lower_run_compare
 from executorch.backends.nxp.tests.simple_models import (
     AddTensorModule,
+    AddTensorOneInputModule,
     MaxPoolAddTensorModule,
 )
 from executorch.backends.nxp.tests.use_qat import *  # noqa F403
@@ -51,6 +52,31 @@ class AddTensorAlphaModule(torch.nn.Module):
 
 
 class TestAddTensor:
+
+    @pytest.mark.neutron_s_single
+    def test__imx943(self, mocker, request, target):
+        x_input_spec = ModelInputSpec([1, 943])
+        model = AddTensorOneInputModule()
+        graph_verifier = DetailedGraphVerifier(
+            mocker, expected_delegated_ops={AddTensor: 1}, expected_non_delegated_ops={}
+        )
+        dataset_creator = RandomDatasetCreator(low=-1.0, high=1.0)
+
+        # Quantize the dataset and allow a single bit error.
+        remove_quant_io_ops = True
+        comparator = AllCloseOutputComparator(atol=1)
+
+        lower_run_compare(
+            model,
+            [x_input_spec],
+            graph_verifier,
+            request,
+            dataset_creator,
+            comparator,
+            remove_quant_io_ops=remove_quant_io_ops,
+            target=target,
+        )
+
     @pytest.mark.parametrize(
         "x_input_shape",
         [

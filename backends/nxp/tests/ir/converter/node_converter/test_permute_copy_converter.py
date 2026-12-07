@@ -125,7 +125,7 @@ class TestPermuteCopy:
     @pytest.mark.neutron_c
     @pytest.mark.neutron_s_single
     @pytest.mark.neutron_s_multi
-    def test__qat(self, mocker, request, use_qat):
+    def test__qat(self, mocker, request, use_qat, target):
         input_shape = (2, 3, 5, 7)
         permutation = (0, 2, 3, 1)  # NCHW -> NHWC
         model = PermuteModule(permutation)

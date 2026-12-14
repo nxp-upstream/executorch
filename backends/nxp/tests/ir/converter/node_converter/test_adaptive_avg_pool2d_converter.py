@@ -38,25 +38,18 @@ def reseed_model_per_test_run():
 
 
 class TestAdaptiveAvgPool2D:
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_single(xfail="AIR-15700")
+    @pytest.mark.neutron_s_multi(xfail="AIR-15700")
     @pytest.mark.parametrize(
         "input_shape, output_size",
         [
             pytest.param((1, 3, 16, 16), (8, 8), id="H == W."),
             pytest.param((1, 3, 16, 8), (8, 2), id="H != W."),
-            pytest.param(
-                (2, 3, 4, 6),
-                (2, 3),
-                id="H != W, non multiples of num_macs, batch != 1.",
-            ),
-            pytest.param(
-                (2, 3, 10, 15),
-                (5, 5),
-                id="H != W, non multiples of num_macs, batch != 1, fixed fail.",
-            ),
         ],
     )
-    def test__basic_nsys_inference(
-        self, mocker, request, use_qat, input_shape, output_size
+    def test__single_batch(
+        self, mocker, request, use_qat, input_shape, output_size, target
     ):
         model = AdaptiveAvgPool2dModule(output_size)
         graph_verifier = DetailedGraphVerifier(
@@ -77,9 +70,85 @@ class TestAdaptiveAvgPool2D:
             output_comparator=output_comparator,
             use_qat=use_qat,
             remove_quant_io_ops=remove_quant_io_ops,
+            target=target,
+            use_neutron_for_format_conversion=False,  # Avoid temporary `Transpose` issue on Neutron-S.
         )
 
-    def test__kernel_size_and_stride_limit(self, mocker, request):
+    @pytest.mark.neutron_c
+    @pytest.mark.parametrize(
+        "input_shape, output_size",
+        [
+            pytest.param(
+                (2, 3, 4, 6),
+                (2, 3),
+                id="H != W, non multiples of num_macs, batch != 1.",
+            ),
+            pytest.param(
+                (2, 3, 10, 15),
+                (5, 5),
+                id="H != W, non multiples of num_macs, batch != 1, fixed fail.",
+            ),
+        ],
+    )
+    def test__multiple_batches(
+        self, mocker, request, use_qat, input_shape, output_size, target
+    ):
+        model = AdaptiveAvgPool2dModule(output_size)
+        graph_verifier = DetailedGraphVerifier(
+            mocker,
+            expected_delegated_ops={AdaptiveAvgPool2D: 1},
+            expected_non_delegated_ops={},
+        )
+
+        remove_quant_io_ops = True  # Use quantized dataset.
+        output_comparator = AllCloseOutputComparator(atol=1)  # Allow single bit error.
+
+        lower_run_compare(
+            model,
+            input_shape,
+            graph_verifier,
+            request,
+            RandomDatasetCreator(low=-1, high=1),
+            output_comparator=output_comparator,
+            use_qat=use_qat,
+            remove_quant_io_ops=remove_quant_io_ops,
+            target=target,
+            use_neutron_for_format_conversion=False,  # Avoid temporary `Transpose` issue on Neutron-S.
+        )
+
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_single
+    @pytest.mark.neutron_s_multi
+    def test__16_channels(self, mocker, request, use_qat, target):
+        # The only case where the operator works correctly on Neutron-S.
+        input_shape, output_size = (1, 16, 12, 14), (3, 7)
+        model = AdaptiveAvgPool2dModule(output_size)
+        graph_verifier = DetailedGraphVerifier(
+            mocker,
+            expected_delegated_ops={AdaptiveAvgPool2D: 1},
+            expected_non_delegated_ops={},
+        )
+
+        remove_quant_io_ops = True  # Use quantized dataset.
+        output_comparator = AllCloseOutputComparator(atol=1)  # Allow single bit error.
+
+        lower_run_compare(
+            model,
+            input_shape,
+            graph_verifier,
+            request,
+            RandomDatasetCreator(low=-1, high=1),
+            output_comparator=output_comparator,
+            use_qat=use_qat,
+            remove_quant_io_ops=remove_quant_io_ops,
+            target=target,
+            use_neutron_for_format_conversion=False,  # Avoid temporary `Transpose` issue on Neutron-S.
+        )
+
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_single(xfail="AIR-15700")
+    @pytest.mark.neutron_s_multi(xfail="AIR-15700")
+    def test__kernel_size_and_stride_limit(self, mocker, request, target):
         input_shape = (1, 3, 4, 4096)  # input_size = (1, 4096)
         output_size = (
             2,
@@ -106,9 +175,14 @@ class TestAdaptiveAvgPool2D:
             RandomDatasetCreator(low=-1, high=1),
             output_comparator=output_comparator,
             remove_quant_io_ops=remove_quant_io_ops,
+            target=target,
+            use_neutron_for_format_conversion=False,  # Avoid temporary `Transpose` issue on Neutron-S.
         )
 
-    def test__kernel_size_and_stride_limit_exceeded(self):
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_single
+    @pytest.mark.neutron_s_multi
+    def test__kernel_size_and_stride_limit_exceeded(self, target):
         input_shape = (1, 3, 4, 4097)  # input_size = (1, 4097)
         output_size = (
             2,
@@ -118,7 +192,12 @@ class TestAdaptiveAvgPool2D:
         # kernel_size = input_size - (output_size - 1) * stride = 4097 - 0 * 4097 = 4097
 
         model = AdaptiveAvgPool2dModule(output_size)
-        delegated_ep = to_quantized_edge_program(model, input_shape).exported_program()
+        delegated_ep = to_quantized_edge_program(
+            model,
+            input_shape,
+            target=target,
+            use_neutron_for_format_conversion=False,  # Avoid temporary `Transpose` issue on Neutron-S.
+        ).exported_program()
 
         # Make sure the `adaptive_avg_pool2d` was NOT delegated.
         assert not graph_contains_any_of_ops(
@@ -129,9 +208,12 @@ class TestAdaptiveAvgPool2D:
 
 class TestAdaptiveAvgPool1DTo2D:
 
-    # Just a basic test to verify that the operator gets extended to the 2D variant correctly.
-    def test__basic_nsys_inference(self, mocker, request, use_qat):
-        input_shape = (2, 4, 6)  # The old flow limited the batch size to 1.
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_single(xfail="AIR-15700")
+    @pytest.mark.neutron_s_multi(xfail="AIR-15700")
+    def test__basic_nsys_inference(self, mocker, request, use_qat, target):
+        # Just a basic test to verify that the operator gets extended to the 2D variant correctly.
+        input_shape = (1, 4, 6)
         output_size = (3,)
         model = AdaptiveAvgPool1dModule(output_size)
         graph_verifier = DetailedGraphVerifier(
@@ -152,4 +234,6 @@ class TestAdaptiveAvgPool1DTo2D:
             output_comparator=output_comparator,
             use_qat=use_qat,
             remove_quant_io_ops=remove_quant_io_ops,
+            target=target,
+            use_neutron_for_format_conversion=False,  # Avoid temporary `Transpose` issue on Neutron-S.
         )

@@ -11,8 +11,17 @@ a pytest marker (see `TARGET_TO_MARKER`). Tests declare the architectures they a
 these markers. Tests that are not eligible for the selected target are deselected (not skipped).
 
 An architecture marker may take `xfail=<reason>`, e.g. `@pytest.mark.neutron_s_multi(xfail="<issue link>")`.
-The test then runs as a strict xfail on the targets of that architecture only. It works on
-`pytest.param(..., marks=...)` too, so a single parameter can be marked.
+The test then runs as a strict xfail on the targets of that architecture only.
+
+An architecture marker may instead take `skip=<reason>`, e.g. `@pytest.mark.neutron_s_multi(skip="<reason>")`.
+The test is then collected but skipped (not run) on the targets of that architecture only. Use it for tests
+which cannot be run at all, e.g. because they crash or hang.
+
+A test must not get both `skip` and `xfail` for the same architecture, neither from one marker nor from
+different ones (e.g. `xfail` on the function and `skip` on one parameter). This is checked for all
+architectures on every run, not only for the selected one.
+
+Both work on `pytest.param(..., marks=...)` too, so a single parameter can be marked.
 
 The hooks are wired up in `backends/nxp/tests/conftest.py`. The logic lives in this module, which
 depends only on `pytest`, so that it can be tested in isolation (see
@@ -58,6 +67,8 @@ _FORBIDDEN_MARK_EXPRESSION_WORDS = frozenset(TARGET_TO_MARKER) | ARCHITECTURE_MA
 _TARGET_FIXTURE_NAME = "target"
 
 _XFAIL_KWARG = "xfail"
+_SKIP_KWARG = "skip"
+_SUPPORTED_MARKER_KWARGS = frozenset({_XFAIL_KWARG, _SKIP_KWARG})
 
 
 def _usage() -> str:
@@ -129,23 +140,43 @@ def _get_architecture_markers(item) -> set[str]:
 
 
 def _has_invalid_marker_arguments(item) -> bool:
-    """Whether an architecture marker of the item has arguments other than `xfail=<reason>`."""
+    """Whether an architecture marker of the item has arguments other than one of `xfail=<reason>`
+    or `skip=<reason>`.
+    """
     for marker in item.iter_markers():
         if marker.name not in ARCHITECTURE_MARKERS:
             continue
-        if marker.args or set(marker.kwargs) - {_XFAIL_KWARG}:
+        if marker.args or set(marker.kwargs) - _SUPPORTED_MARKER_KWARGS:
             return True
-        if _XFAIL_KWARG in marker.kwargs:
-            reason = marker.kwargs[_XFAIL_KWARG]
+        for reason in marker.kwargs.values():
             if not isinstance(reason, str) or not reason.strip():
                 return True
     return False
 
 
-def _get_xfail_reason(item, marker_name: str) -> str | None:
+def _get_skip_and_xfail_conflicts(item) -> list[str]:
+    """Names of the architecture markers for which the item gets both `skip=` and `xfail=`. The
+    arguments of all markers of one name are combined, i.e. of the class, function and parameter
+    markers, so a conflict between different markers is found too.
+    """
+    kwargs_per_marker: dict[str, set[str]] = {}
+    for marker in item.iter_markers():
+        if marker.name in ARCHITECTURE_MARKERS:
+            kwargs_per_marker.setdefault(marker.name, set()).update(marker.kwargs)
+    return sorted(
+        name
+        for name, kwargs in kwargs_per_marker.items()
+        if _SUPPORTED_MARKER_KWARGS <= kwargs
+    )
+
+
+def _get_marker_reason(item, marker_name: str, kwarg: str) -> str | None:
+    """The `kwarg` reason given to the `marker_name` marker of the item, if any. The closest marker
+    wins, i.e. a parameter marker before a function marker before a class marker.
+    """
     for marker in item.iter_markers(name=marker_name):
-        if _XFAIL_KWARG in marker.kwargs:
-            return marker.kwargs[_XFAIL_KWARG]
+        if kwarg in marker.kwargs:
+            return marker.kwargs[kwarg]
     return None
 
 
@@ -176,8 +207,25 @@ def select_tests_for_neutron_target(config, items):
     if invalid:
         raise pytest.UsageError(
             "These tests pass unsupported arguments to a Neutron architecture marker. The only "
-            f"supported argument is `{_XFAIL_KWARG}=<non-empty reason>`:\n"
+            f"supported arguments are `{_XFAIL_KWARG}=<non-empty reason>` or "
+            f"`{_SKIP_KWARG}=<non-empty reason>`:\n"
             + "\n".join(f"    {nodeid}" for nodeid in invalid)
+        )
+
+    # Checked for all architectures, not just the selected one, so the mistake is caught early.
+    conflicts = [
+        (item.nodeid, names)
+        for item, _ in item_markers
+        if (names := _get_skip_and_xfail_conflicts(item))
+    ]
+    if conflicts:
+        raise pytest.UsageError(
+            f"These tests get both `{_SKIP_KWARG}=` and `{_XFAIL_KWARG}=` for the same Neutron "
+            "architecture marker, possibly from different markers (e.g. on the function and on a "
+            "parameter). Use only one of them:\n"
+            + "\n".join(
+                f"    {nodeid} ({', '.join(names)})" for nodeid, names in conflicts
+            )
         )
 
     selected_target = config.getoption(NEUTRON_TARGET_OPTION)
@@ -196,8 +244,13 @@ def select_tests_for_neutron_target(config, items):
         config.hook.pytest_deselected(items=dropped)
         items[:] = kept
 
+    # At most one of `skip` and `xfail` applies to an item, see the conflict check above.
     for item in kept:
-        reason = _get_xfail_reason(item, selected_marker)
-        if reason is not None:
+        skip_reason = _get_marker_reason(item, selected_marker, _SKIP_KWARG)
+        if skip_reason is not None:
+            item.add_marker(pytest.mark.skip(reason=skip_reason))
+
+        xfail_reason = _get_marker_reason(item, selected_marker, _XFAIL_KWARG)
+        if xfail_reason is not None:
             # Strict, so a test that starts passing after the bug is fixed is reported as a failure.
-            item.add_marker(pytest.mark.xfail(reason=reason, strict=True))
+            item.add_marker(pytest.mark.xfail(reason=xfail_reason, strict=True))

@@ -373,6 +373,170 @@ def test_xfail_is_not_applied_for_other_architectures(tmp_path):
     assert result.returncode == 0, output
 
 
+_SKIP_TEST_MODULE = textwrap.dedent(
+    """
+    import pytest
+
+
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_multi(skip="hangs on multi")
+    def test_skipped_on_multi(target):
+        assert target != "imx95"
+
+
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_multi
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(1, id="ok"),
+            pytest.param(
+                2, id="skipped_on_multi", marks=pytest.mark.neutron_s_multi(skip="param hang")
+            ),
+        ],
+    )
+    def test_param(target, value):
+        assert value == 1 or target != "imx95"
+
+
+    @pytest.mark.neutron_c(xfail="bug on Neutron-C only")
+    @pytest.mark.neutron_s_multi
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(1, id="xfail_on_c"),
+            pytest.param(
+                2, id="skip_on_multi", marks=pytest.mark.neutron_s_multi(skip="param crash")
+            ),
+        ],
+    )
+    def test_skip_and_xfail_on_different_architectures(target, value):
+        assert target != "imxrt700"
+    """
+)
+
+
+def test_skip_applies_only_to_the_selected_architecture(tmp_path):
+    result = _run_pytest(
+        tmp_path, "--neutron-target=imx95", "-rsxX", test_module=_SKIP_TEST_MODULE
+    )
+    output = _output(result)
+
+    assert "test_skipped_on_multi SKIPPED" in output
+    assert "hangs on multi" in output
+    # `skip=` on a parameter mark affects only that parameter.
+    assert "test_param[ok] PASSED" in output
+    assert "test_param[skipped_on_multi] SKIPPED" in output
+    assert "param hang" in output
+    # `skip=` and `xfail=` on different architectures do not conflict.
+    assert "test_skip_and_xfail_on_different_architectures[xfail_on_c] PASSED" in output
+    assert (
+        "test_skip_and_xfail_on_different_architectures[skip_on_multi] SKIPPED"
+        in output
+    )
+    assert "param crash" in output
+    # Skipped tests are collected and reported as skipped, not deselected.
+    summary = result.stdout.strip().splitlines()[-1]
+    assert "3 skipped" in summary
+    assert "deselected" not in summary
+    assert result.returncode == 0, output
+
+
+def test_skip_is_not_applied_for_other_architectures(tmp_path):
+    result = _run_pytest(
+        tmp_path, "--neutron-target=imxrt700", "-rsxX", test_module=_SKIP_TEST_MODULE
+    )
+    output = _output(result)
+
+    # `skip=` on `neutron_s_multi` has no effect on a Neutron-C target.
+    assert _passed_tests(result) == {"test_skipped_on_multi"}
+    assert "test_param[ok] PASSED" in output
+    assert "test_param[skipped_on_multi] PASSED" in output
+    # The `xfail=` on `neutron_c` applies, the `skip=` on `neutron_s_multi` does not.
+    assert "test_skip_and_xfail_on_different_architectures[xfail_on_c] XFAIL" in output
+    assert (
+        "test_skip_and_xfail_on_different_architectures[skip_on_multi] XFAIL" in output
+    )
+    assert "bug on Neutron-C only" in output
+    assert "skipped" not in result.stdout.strip().splitlines()[-1]
+    assert result.returncode == 0, output
+
+
+@pytest.mark.parametrize(
+    "test_module",
+    [
+        pytest.param(
+            """
+            import pytest
+
+
+            @pytest.mark.neutron_c
+            @pytest.mark.neutron_s_multi(skip="a", xfail="b")
+            def test_conflict(target):
+                pass
+            """,
+            id="same marker",
+        ),
+        pytest.param(
+            """
+            import pytest
+
+
+            @pytest.mark.neutron_c
+            @pytest.mark.neutron_s_multi(xfail="function bug")
+            @pytest.mark.parametrize(
+                "value",
+                [
+                    pytest.param(1, id="fine"),
+                    pytest.param(
+                        2, id="conflict", marks=pytest.mark.neutron_s_multi(skip="param crash")
+                    ),
+                ],
+            )
+            def test_conflict(target, value):
+                pass
+            """,
+            id="xfail on function, skip on parameter",
+        ),
+        pytest.param(
+            """
+            import pytest
+
+
+            @pytest.mark.neutron_s_multi(skip="class hang")
+            class TestConflict:
+                @pytest.mark.neutron_c
+                @pytest.mark.neutron_s_multi(xfail="method bug")
+                def test_conflict(self, target):
+                    pass
+            """,
+            id="skip on class, xfail on method",
+        ),
+    ],
+)
+@pytest.mark.parametrize("selected_target", ["imx95", "imxrt700"])
+def test_skip_and_xfail_for_the_same_architecture_fails(
+    tmp_path, test_module, selected_target
+):
+    # The conflict is on `neutron_s_multi`, but it is reported on every target.
+    result = _run_pytest(
+        tmp_path,
+        f"--neutron-target={selected_target}",
+        test_module=textwrap.dedent(test_module),
+    )
+
+    assert result.returncode != 0
+    output = _output(result)
+    assert (
+        "get both `skip=` and `xfail=` for the same Neutron architecture marker"
+        in output
+    )
+    assert "test_conflict" in output
+    assert "(neutron_s_multi)" in output
+    # Only the conflicting parameter is reported.
+    assert "test_conflict[fine]" not in output
+
+
 @pytest.mark.parametrize(
     "marker",
     [
@@ -380,6 +544,10 @@ def test_xfail_is_not_applied_for_other_architectures(tmp_path):
         'neutron_c(xfial="typo")',
         'neutron_c(xfail="")',
         "neutron_c(xfail=True)",
+        'neutron_c(skpi="typo")',
+        'neutron_c(skip="")',
+        'neutron_c(skip="  ")',
+        "neutron_c(skip=True)",
     ],
 )
 def test_invalid_architecture_marker_arguments_fail(tmp_path, marker):
@@ -398,4 +566,5 @@ def test_invalid_architecture_marker_arguments_fail(tmp_path, marker):
     assert result.returncode != 0
     output = _output(result)
     assert "unsupported arguments to a Neutron architecture marker" in output
+    assert "`xfail=<non-empty reason>` or `skip=<non-empty reason>`" in output
     assert "test_module.py::test_bad_marker" in output

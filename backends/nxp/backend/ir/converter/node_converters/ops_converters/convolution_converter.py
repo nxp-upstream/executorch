@@ -222,7 +222,9 @@ class ConvolutionConverter(NodeConverter):
         parameters_mapping: dict[str, Parameter],
         custom_delegation_options: CustomDelegationOptions,
     ) -> bool:
-        if neutron_target_spec.is_subsystem():
+        # Currently, the `Conv2D` has the exact same requirements on both Neutron-C and Neutron-S.
+
+        if not cls.satisfies_target_wide_requirements(node, neutron_target_spec):
             return False
 
         conv_params = ConvolutionConverter._get_conv_params(node)

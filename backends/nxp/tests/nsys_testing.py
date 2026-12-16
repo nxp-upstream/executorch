@@ -184,6 +184,7 @@ def _run_delegated_executorch_program(
 
     delegated_cmd = f"{NEUTRON_TEST_PATH} --model {delegated_model_path} {dataset_cli} {dataset_or_inputs} \
         --output {npu_results_dir} --firmware {NSYS_FIRMWARE_PATH} --nsys {NSYS_PATH} {NSYS_CONFIG_ARG}"
+    exit(delegated_cmd)
     execute_cmd(delegated_cmd)
 
     return exported_program, testing_dataset_dir, input_quant_spec

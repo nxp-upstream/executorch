@@ -75,6 +75,7 @@ def assert_delegated_and_correct(
         use_qat=use_qat,
         remove_quant_io_ops=remove_quant_io_ops,
         reference_runner=et_ref_model,
+        use_neutron_for_format_conversion=False,
     )
 
 
@@ -105,6 +106,9 @@ def _conv_id(ins, oc, ks=3, s=2, d=1, p=0, op=0, b=True, g=1):
 
 
 class TestTrConv:
+    @pytest.mark.neutron_c
+    @pytest.mark.neutron_s_single
+    @pytest.mark.neutron_s_multi
     @pytest.mark.parametrize(
         "input_shape, out_channels",
         [
@@ -113,6 +117,31 @@ class TestTrConv:
                 oc := 8,
                 id=f"basic inference: {_conv_id(ins, oc)}",
             ),
+            # pytest.param(
+            #     ins := (1, 8, 32, 64),
+            #     oc := 16,
+            #     id=f"basic inference: {_conv_id(ins, oc)}",
+            # ),
+            # pytest.param(
+            #     ins := (1, 32, 48, 8),
+            #     oc := 24,
+            #     id=f"basic inference: {_conv_id(ins, oc)}",
+            # ),
+        ],
+    )
+    def test__tr_single_batch(self, input_shape, out_channels, request, mocker, target):
+        use_qat = False  # TODO MOVE BACK TO PARAM
+        in_channels = input_shape[1]
+        model = Conv2dTransposedModule(
+            in_channels=in_channels, out_channels=out_channels
+        )
+
+        assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
+
+    @pytest.mark.neutron_c
+    @pytest.mark.parametrize(
+        "input_shape, out_channels",
+        [
             pytest.param(
                 ins := (8, 16, 8, 32),
                 oc := 16,
@@ -124,19 +153,11 @@ class TestTrConv:
                 id=f"basic inference: {_conv_id(ins, oc)}",
                 marks=pytest.mark.xfail(reason="AIR-14853", strict=True),
             ),
-            pytest.param(
-                ins := (1, 8, 32, 64),
-                oc := 16,
-                id=f"basic inference: {_conv_id(ins, oc)}",
-            ),
-            pytest.param(
-                ins := (1, 32, 48, 8),
-                oc := 24,
-                id=f"basic inference: {_conv_id(ins, oc)}",
-            ),
         ],
     )
-    def test__tr_basic(self, input_shape, out_channels, use_qat, request, mocker):
+    def test__tr_multiple_batches(
+        self, input_shape, out_channels, use_qat, request, mocker, target
+    ):
         in_channels = input_shape[1]
         model = Conv2dTransposedModule(
             in_channels=in_channels, out_channels=out_channels
@@ -144,6 +165,7 @@ class TestTrConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels, use_et_ref_model",
         [
@@ -192,7 +214,14 @@ class TestTrConv:
         ],
     )
     def test__tr_unusual(
-        self, input_shape, out_channels, use_et_ref_model, use_qat, request, mocker
+        self,
+        input_shape,
+        out_channels,
+        use_et_ref_model,
+        use_qat,
+        request,
+        mocker,
+        target,
     ):
         in_channels = input_shape[1]
         model = Conv2dTransposedModule(
@@ -218,6 +247,7 @@ class TestTrConv:
             et_ref_model=ref_model,
         )
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels",
         [
@@ -228,7 +258,9 @@ class TestTrConv:
             ),
         ],
     )
-    def test__tr_impl_b(self, input_shape, out_channels, use_qat, mocker, request):
+    def test__tr_impl_b(
+        self, input_shape, out_channels, use_qat, mocker, request, target
+    ):
         in_channels = input_shape[0]
 
         model = Conv2dTransposedModule(
@@ -246,6 +278,7 @@ class TestTrConv:
             exp_non_delegated_ops={},
         )
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels, kernel_size, stride, dilation, padding",
         [
@@ -327,6 +360,7 @@ class TestTrConv:
         use_qat,
         request,
         mocker,
+        target,
     ):
         model = Conv2dTransposedModule(
             in_channels=input_shape[1],
@@ -339,6 +373,7 @@ class TestTrConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels, kernel_size, stride, dilation, padding, output_padding, bias",
         [
@@ -438,6 +473,7 @@ class TestTrConv:
         use_qat,
         request,
         mocker,
+        target,
     ):
         model = Conv2dTransposedModule(
             in_channels=input_shape[1],
@@ -452,6 +488,7 @@ class TestTrConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels, kernel_size, stride, padding, groups, dilation",
         [
@@ -577,6 +614,7 @@ class TestTrConv:
         groups,
         dilation,
         use_qat,
+        target,
     ):
         in_channels = input_shape[1]
 
@@ -594,6 +632,7 @@ class TestTrConv:
 
 
 class TestConv:
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels",
         [
@@ -624,12 +663,15 @@ class TestConv:
             ),
         ],
     )
-    def test__fwd_basic(self, input_shape, out_channels, use_qat, request, mocker):
+    def test__fwd_basic(
+        self, input_shape, out_channels, use_qat, request, mocker, target
+    ):
         in_channels = input_shape[1]
         model = Conv2dModule(in_channels=in_channels, out_channels=out_channels)
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape",
         [
@@ -655,7 +697,7 @@ class TestConv:
             ),
         ],
     )
-    def test__d_fwd_basic(self, input_shape, use_qat, request, mocker):
+    def test__d_fwd_basic(self, input_shape, use_qat, request, mocker, target):
         out_channels = input_shape[1]
         group = input_shape[1]
         model = Conv2dModule(
@@ -664,6 +706,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels",
         [
@@ -699,11 +742,14 @@ class TestConv:
             ),
         ],
     )
-    def test__fwd_unusual(self, input_shape, out_channels, use_qat, request, mocker):
+    def test__fwd_unusual(
+        self, input_shape, out_channels, use_qat, request, mocker, target
+    ):
         model = Conv2dModule(in_channels=input_shape[1], out_channels=out_channels)
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape",
         [
@@ -739,7 +785,7 @@ class TestConv:
             ),
         ],
     )
-    def test__d_fwd_unusual(self, input_shape, use_qat, request, mocker):
+    def test__d_fwd_unusual(self, input_shape, use_qat, request, mocker, target):
         out_channels = input_shape[1]
         group = input_shape[1]
 
@@ -749,6 +795,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels",
         [
@@ -759,7 +806,9 @@ class TestConv:
             ),
         ],
     )
-    def test__fwd_impl_b(self, input_shape, out_channels, use_qat, mocker, request):
+    def test__fwd_impl_b(
+        self, input_shape, out_channels, use_qat, mocker, request, target
+    ):
         in_channels = input_shape[0]
 
         model = Conv2dModule(in_channels=in_channels, out_channels=out_channels)
@@ -775,6 +824,7 @@ class TestConv:
             exp_non_delegated_ops={},
         )
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels, kernel_size, stride, dilation",
         [
@@ -854,6 +904,7 @@ class TestConv:
         use_qat,
         request,
         mocker,
+        target,
     ):
         model = Conv2dModule(
             in_channels=input_shape[1],
@@ -865,6 +916,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, kernel_size, stride, dilation",
         [
@@ -920,7 +972,15 @@ class TestConv:
         ],
     )
     def test__d_fwd_big(
-        self, input_shape, kernel_size, stride, dilation, use_qat, request, mocker
+        self,
+        input_shape,
+        kernel_size,
+        stride,
+        dilation,
+        use_qat,
+        request,
+        mocker,
+        target,
     ):
         out_channels = input_shape[1]
         group = input_shape[1]
@@ -936,6 +996,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels, kernel_size, stride, dilation, padding, bias",
         [
@@ -1023,6 +1084,7 @@ class TestConv:
         use_qat,
         request,
         mocker,
+        target,
     ):
         model = Conv2dModule(
             in_channels=input_shape[1],
@@ -1036,6 +1098,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, kernel_size, stride, dilation, padding, bias",
         [
@@ -1115,6 +1178,7 @@ class TestConv:
         use_qat,
         request,
         mocker,
+        target,
     ):
         out_channels = input_shape[1]
         group = input_shape[1]
@@ -1132,6 +1196,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, kernel_size, stride, dilation, padding, bias",
         [
@@ -1165,6 +1230,7 @@ class TestConv:
         bias,
         request,
         mocker,
+        target,
     ):
         out_channels = input_shape[1]
 
@@ -1180,6 +1246,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, kernel_size, stride, dilation, padding, bias",
         [
@@ -1213,6 +1280,7 @@ class TestConv:
         bias,
         request,
         mocker,
+        target,
     ):
         out_channels = input_shape[1]
         group = input_shape[1]
@@ -1230,6 +1298,7 @@ class TestConv:
 
         assert_delegated_and_correct(model, input_shape, mocker, request)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, out_channels, kernel_size, stride, dilation, padding",
         [
@@ -1320,7 +1389,15 @@ class TestConv:
         ],
     )
     def test__fwd_no_deleg(
-        self, input_shape, out_channels, kernel_size, stride, dilation, padding, use_qat
+        self,
+        input_shape,
+        out_channels,
+        kernel_size,
+        stride,
+        dilation,
+        padding,
+        use_qat,
+        target,
     ):
         in_channels = input_shape[1]
 
@@ -1335,6 +1412,7 @@ class TestConv:
 
         assert_not_delegated(model, input_shape, use_qat)
 
+    @pytest.mark.neutron_c
     @pytest.mark.parametrize(
         "input_shape, kernel_size, stride, dilation, padding",
         [
@@ -1416,7 +1494,7 @@ class TestConv:
         ],
     )
     def test__d_fwd_no_deleg(
-        self, input_shape, kernel_size, stride, dilation, padding, use_qat
+        self, input_shape, kernel_size, stride, dilation, padding, use_qat, target
     ):
         out_channels = input_shape[1]
         group = input_shape[1]

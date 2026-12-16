@@ -157,6 +157,14 @@ class NeutronCompilerManager:
             "dumpKernelSelectionCode": self.dump_kernel_selection_code,
             "useProfiling": use_profiling,
             "useSequencer": use_sequencer,
+            "verbose": True,
+            "keepGraphs": True,
+            "dumpMicrocode": True,
+            "dumpTileIrFile": True,
+            "dumpNeutronIr": True,
+            "forceDeterminism": True,
+            "dumpAfterOptimize": "conv2d_hang__opt.tflite",
+            "dumpAfterExtract": "conv2d_hang__ext.tflite",
         }
 
         # Run the compiler in a subprocess to isolate crashes (the Neutron SDK can
